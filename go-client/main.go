@@ -24,7 +24,8 @@ import (
 
 const defaultPort = 7700 // the reference board's ShieldNet port
 
-// The most pixel bytes a sledclient.Client sends in one frame, whatever the device takes.
+// The most pixel bytes this client sends in one frame, whatever the device takes:
+// connect lets a message reach v1.MaxMsgPayloadDefault bytes, its 16-byte tag included.
 const clientMaxFrame = v1.MaxMsgPayloadDefault - 16 - sled.PixelFrameHeader
 
 type options struct {
@@ -162,37 +163,85 @@ func loadPSK(path string) ([]byte, error) {
 // --8<-- [end:psk]
 
 // --8<-- [start:connect]
-// connect reads the key, admits a session and wipes the key again. The first
-// call of a session reads DEVICE_INFO, so Geometry works once it returns.
-func connect(t target, pskFile string, sameHost bool) (*sledclient.Client, error) {
+// connect reads the key, admits a session and wipes the key again.
+func connect(t target, pskFile string, sameHost bool) (*v1.Client, error) {
 	psk, err := loadPSK(pskFile)
 	if err != nil {
 		return nil, err
 	}
-	c, err := sledclient.Dial(t.addr, psk, t.deviceID, sledclient.Options{AllowSameHost: sameHost})
-	clear(psk) // Dial has derived the keys it needs
+	local := sledclient.LocalPrefixes() // a datagram from our own address is refused
+	if sameHost {
+		local = nil
+	}
+	cli, err := v1.NewClient(t.addr, psk, t.deviceID[:], local)
+	clear(psk) // NewClient has derived the keys it needs
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := c.Admit(ctx); err != nil {
-		c.Close()
+	cli.SendQueueMax = v1.SendQueueMaxDefault + 20 // room for the largest message's header
+	if err := admit(cli); err != nil {
+		cli.Close()
 		return nil, err
 	}
-	return c, nil
+	return cli, nil
+}
+
+// admit is one admission: its first message is a PING, padded like every
+// command but pixel frames, and the session is ours once the device answers it.
+func admit(cli *v1.Client) error {
+	if err := cli.TakeControlAppPadded(v1.CmdPing, nil); err != nil {
+		return fmt.Errorf("take control: %w", err)
+	}
+	_, err := await(cli, v1.CmdPing)
+	return err
+}
+
+// ask sends a command padded, so its length does not tell which one it is,
+// and waits for the answer.
+func ask(cli *v1.Client, kind uint32, payload []byte) (sledclient.Reply, error) {
+	if err := cli.SendAppPadded(kind, payload); err != nil {
+		return sledclient.Reply{}, err
+	}
+	return await(cli, kind)
+}
+
+// await reads until the ACK of the last message sent, for 5 seconds at most.
+// Answers are matched by message number; a refusal is an error.
+func await(cli *v1.Client, kind uint32) (sledclient.Reply, error) {
+	r, err := sledclient.Await(cli, cli.LastTxNum(), uint8(kind), time.Now().Add(5*time.Second), nil)
+	if err != nil {
+		return r, err
+	}
+	return r, r.Err()
 }
 
 // --8<-- [end:connect]
 
 // --8<-- [start:info]
-// readInfo checks that the device takes pixel frames and that a whole frame
-// fits in one.
-func readInfo(c *sledclient.Client) (sled.Geometry, error) {
-	g, _ := c.Geometry() // recorded at admission: no round trip
-	fields, _ := c.Advertised()
+// readInfo asks what the device is, checks that it takes pixel frames and that
+// a whole frame fits in one.
+func readInfo(cli *v1.Client) (sled.Geometry, error) {
+	r, err := ask(cli, v1.CmdGetDeviceInfo, nil)
+	if err != nil {
+		return sled.Geometry{}, err
+	}
+	if r.Kind != v1.RespDeviceInfo {
+		return sled.Geometry{}, sledclient.ErrNoResponsePayload
+	}
+	fields, err := sled.DecodeDeviceInfo(r.Typed)
+	if err != nil {
+		return sled.Geometry{}, err
+	}
 	if !sled.HasCapability(fields, "pixel") {
-		return g, errors.New("the device does not take pixel frames")
+		return sled.Geometry{}, errors.New("the device does not take pixel frames")
+	}
+	g, err := sled.DecodeGeometry(fields) // a bad field is an error, never guessed at
+	if err != nil {
+		return g, err
+	}
+	// envelope is the largest message the device takes: nothing sent may exceed it.
+	if err := cli.SetPeerReceiveBound(int(g.Envelope)); err != nil {
+		return g, err
 	}
 	frameLen, err := sled.FrameBytes(g.Strips, g.LEDs) // always 4 bytes per LED: R, G, B, W
 	if err != nil {
@@ -254,29 +303,24 @@ func (r *rainbow) black() []byte { return make([]byte, r.outputs*r.leds*4) }
 // session is the device, the mode it was in before us, and what to set again
 // after a reconnect.
 type session struct {
-	c          *sledclient.Client
-	t          target
-	pskFile    string
-	sameHost   bool
+	cli        *v1.Client
 	brightness uint8
 	prevMode   int // -1 until read
 	anim       *rainbow
 }
 
-func within(d time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), d)
-}
-
 // setup reads DEVICE_INFO, switches to PIXEL mode and sets the brightness.
 func (s *session) setup() error {
-	g, err := readInfo(s.c)
+	g, err := readInfo(s.cli)
 	if err != nil {
 		return err
 	}
 	s.anim = newRainbow(int(g.Strips), int(g.LEDs))
-	ctx, cancel := within(5 * time.Second)
-	defer cancel()
-	m, err := s.c.Mode(ctx)
+	r, err := ask(s.cli, v1.CmdGetMode, nil)
+	if err != nil {
+		return err
+	}
+	m, err := sled.DecodeMode(r.Ack.Detail) // the answer rides in the ACK
 	if err != nil {
 		return err
 	}
@@ -288,11 +332,12 @@ func (s *session) setup() error {
 		fmt.Println("warning: the device's output is off; nothing will show")
 	}
 	if m.Mode != sled.ModePixel {
-		if err := s.c.SetMode(ctx, sled.ModePixel); err != nil {
+		if _, err := ask(s.cli, v1.CmdSetMode, []byte{sled.ModePixel}); err != nil {
 			return err
 		}
 	}
-	return s.c.SetBrightness(ctx, s.brightness)
+	_, err = ask(s.cli, v1.CmdSetBrightness, []byte{s.brightness})
+	return err
 }
 
 // --8<-- [end:session]
@@ -304,20 +349,19 @@ func lost(err error) bool {
 		errors.Is(err, v1.ErrNotEstablished)
 }
 
-// reconnect admits a new session, then sets everything up again. A Client
-// does not admit twice, so this dials a new one, reading the key again.
+// reconnect admits a new session, then sets everything up again. Admission is
+// one attempt, so retrying is up to us; the client keeps its keys between
+// sessions, and EndSession makes it ready to admit again.
 func (s *session) reconnect(giveUpAfter time.Duration) error {
-	s.c.Close()
 	end := time.Now().Add(giveUpAfter)
 	for {
-		c, err := connect(s.t, s.pskFile, s.sameHost)
+		s.cli.EndSession() // whatever is left of the old session
+		err := admit(s.cli)
 		if err == nil {
-			s.c = c
 			if err = s.setup(); err == nil {
 				fmt.Println("reconnected")
 				return nil
 			}
-			c.Close()
 		}
 		if time.Now().After(end) {
 			return err
@@ -332,16 +376,14 @@ func (s *session) reconnect(giveUpAfter time.Duration) error {
 // finish blanks the LEDs and gives the device back in the mode we found it in.
 func (s *session) finish(frameNo int64) {
 	payload, _ := sled.PixelFrame(frameNo, 0, 0, s.anim.black())
-	ctx, cancel := within(5 * time.Second)
-	defer cancel()
-	sendCtx, cancelSend := context.WithTimeout(ctx, time.Second) // wait for room
-	err := s.c.Send(sendCtx, v1.CmdPixelFrame, payload, false)
-	cancelSend()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second) // wait for room
+	err := s.cli.SendAppCompressedContext(ctx, v1.CmdPixelFrame, payload)
+	cancel()
 	if err == nil {
-		err = s.c.Ping(ctx) // answered: the black frame arrived
+		_, err = ask(s.cli, v1.CmdPing, nil) // answered: the black frame arrived
 	}
 	if err == nil && s.prevMode >= 0 && uint8(s.prevMode) != sled.ModePixel {
-		err = s.c.SetMode(ctx, uint8(s.prevMode))
+		_, err = ask(s.cli, v1.CmdSetMode, []byte{uint8(s.prevMode)})
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: while stopping: %v\n", err)
@@ -379,8 +421,10 @@ func stream(stop context.Context, s *session, fps, seconds float64) error {
 		if err != nil {
 			return err
 		}
-		ctx, cancel := within(period) // wait for room for one tick at most
-		err = s.c.Send(ctx, v1.CmdPixelFrame, payload, false)
+		// Compressed, never padded: LED content compresses well, and the rate
+		// cannot afford padding. Wait for room for one tick at most.
+		ctx, cancel := context.WithTimeout(context.Background(), period)
+		err = s.cli.SendAppCompressedContext(ctx, v1.CmdPixelFrame, payload)
 		cancel()
 		switch {
 		case err == nil:
@@ -426,13 +470,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	c, err := connect(t, o.pskFile, o.sameHost)
+	cli, err := connect(t, o.pskFile, o.sameHost)
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &session{c: c, t: t, pskFile: o.pskFile, sameHost: o.sameHost,
-		brightness: uint8(o.brightness), prevMode: -1}
-	defer func() { s.c.Close() }()
+	defer cli.Close() // ends the session too
+	s := &session{cli: cli, brightness: uint8(o.brightness), prevMode: -1}
 	if err := s.setup(); err != nil {
 		log.Fatal(err)
 	}
