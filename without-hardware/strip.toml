@@ -1,0 +1,18 @@
+# One 60-LED strip on output 0 of the emulated device, showing a 60 x 1 slice of the video.
+[canvas]
+width = 60
+height = 1
+fit = "stretch"
+
+[device]
+address = "192.168.1.50"
+instance = "3f9a1c2e-7b40-8d15-a6e2-24ec4a1b2c3d"
+psk_file = "psk.hex"
+
+[[segment]]
+name = "strip"
+type = "line"
+output = 0
+count = 60
+from = [0, 0]
+to = [59, 0]

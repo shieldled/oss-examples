@@ -1,0 +1,3 @@
+psk.hex
+*.log
+.pytest_cache/
