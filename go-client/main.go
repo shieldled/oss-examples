@@ -90,14 +90,14 @@ func findDevice(o options) (target, error) {
 	}
 	if len(found) != 1 {
 		for _, f := range found {
-			fmt.Printf("  %s  %s  %s\n", label(f), f.Addr(), f.Instance)
+			fmt.Printf("  %s  %s  %s\n", label(f), f.Addr(), printable(f.Instance))
 		}
 		return target{}, fmt.Errorf("%d devices found; pick one with --instance, "+
 			"or use --address and --instance", len(found))
 	}
 	f := found[0]
 	if !f.HasDeviceID {
-		return target{}, fmt.Errorf("%s is not a UUID: no device ID", f.Instance)
+		return target{}, fmt.Errorf("%s is not a UUID: no device ID", printable(f.Instance))
 	}
 	fmt.Printf("found %s at %s\n", label(f), f.Addr())
 	return target{f.Addr(), f.DeviceID}, nil
@@ -105,9 +105,20 @@ func findDevice(o options) (target, error) {
 
 func label(f discovery.Found) string {
 	if l := f.TXT["label"]; l != "" {
-		return l
+		return printable(l)
 	}
 	return "?"
+}
+
+// printable replaces anything but printable ASCII with '?': names come unauthenticated
+// from the network.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 0x20 && r <= 0x7e {
+			return r
+		}
+		return '?'
+	}, s)
 }
 
 // --8<-- [end:discover]
@@ -407,7 +418,7 @@ func main() {
 			log.Fatal(err)
 		}
 		for _, f := range found {
-			fmt.Printf("%s  %s  %s\n", label(f), f.Addr(), f.Instance)
+			fmt.Printf("%s  %s  %s\n", label(f), f.Addr(), printable(f.Instance))
 		}
 		return
 	}

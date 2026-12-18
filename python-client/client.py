@@ -33,6 +33,11 @@ def parse_args():
 
 
 # --8<-- [start:discover]
+def printable(s):
+    """s with anything but printable ASCII as '?': names come unauthenticated from the network."""
+    return "".join(c if " " <= c <= "~" else "?" for c in str(s))
+
+
 def discover(ctx):
     """Browse mDNS for 3 seconds; a device heard on two interfaces is listed once."""
     seen = {}
@@ -52,11 +57,11 @@ def find_device(ctx, args):
         found = [f for f in found if f.instance.lower() == args.instance.lower()]
     if len(found) != 1:
         for f in found:
-            print(f"  {f.label or '?'}  {f.addr}:{f.port}  {f.instance}")
+            print(f"  {printable(f.label or '?')}  {f.addr}:{f.port}  {printable(f.instance)}")
         sys.exit(f"{len(found)} devices found; pick one with --instance, "
                  "or use --address and --instance")
     f = found[0]
-    print(f"found {f.label or '?'} at {f.addr}:{f.port}")
+    print(f"found {printable(f.label or '?')} at {f.addr}:{f.port}")
     return f.addr, f.port, f.instance
 # --8<-- [end:discover]
 
@@ -251,7 +256,7 @@ def main():
     with Context() as ctx:
         if args.discover:
             for f in discover(ctx):
-                print(f"{f.label or '?'}  {f.addr}:{f.port}  {f.instance}")
+                print(f"{printable(f.label or '?')}  {f.addr}:{f.port}  {printable(f.instance)}")
             return
         addr, port, instance = find_device(ctx, args)
         device_id = device_id_from_instance(instance)

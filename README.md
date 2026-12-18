@@ -15,8 +15,8 @@ line.
 | [`without-hardware`](without-hardware) | Test a controller with pytest against an emulated device, in one process or across two Docker containers | [Test without hardware](https://oss.shieldled.com/tutorials/without-hardware/) |
 
 ```sh
-git clone https://github.com/shieldled/examples.git
-cd examples/first-stream
+git clone https://github.com/shieldled/oss-examples.git
+cd oss-examples/first-stream
 ```
 
 Each folder has a `test.sh` that runs its example end to end, against an emulated device. What

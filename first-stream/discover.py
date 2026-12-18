@@ -8,6 +8,11 @@ import sys
 from pyshieldnet.client import Context
 
 
+def printable(s):
+    """s with anything but printable ASCII as '?': names come unauthenticated from the network."""
+    return "".join(c if " " <= c <= "~" else "?" for c in str(s))
+
+
 def main():
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 3
     with Context() as ctx:
@@ -15,7 +20,8 @@ def main():
     if not found:
         print("no devices found")
     for f in found:
-        print(f"{f.label or '-'}  {f.addr}:{f.port}  instance {f.instance}  ({f.service})")
+        print(f"{printable(f.label or '-')}  {f.addr}:{f.port}  instance {printable(f.instance)}  "
+              f"({printable(f.service)})")
 
 
 if __name__ == "__main__":
