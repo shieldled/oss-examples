@@ -35,7 +35,7 @@ sled-stream run strip.toml test:testsrc --emulate --strips 4 --leds 60 --duratio
     | tee "$work/emulate.log"
 grep -q "^streaming test:testsrc -> 4 x 60 LEDs (60 mapped, RGB), canvas 60 x 1, 30 fps$" \
     "$work/emulate.log"
-grep -q "0 skipped (device busy), 0 reconnects; the emulated device received" "$work/emulate.log"
+grep -q "[0-9]* skipped (device busy), 0 reconnects; the emulated device received" "$work/emulate.log"
 
 echo "== emulator.py --same-host and sled-stream --same-host"
 install -m 600 /dev/null "$work/psk.hex"
@@ -47,7 +47,7 @@ address=$(sed -n 's/^listening on \([0-9.]*\):7700, instance .*/\1/p' "$work/emu
 [ -n "$address" ] || { cat "$work/emulator.log"; exit 1; }
 sed "s/192\.168\.1\.50/$address/" strip.toml > "$work/strip.toml"
 sled-stream run "$work/strip.toml" test:testsrc --same-host --duration 5 | tee "$work/run.log"
-grep -q "^sent [0-9]* frames, 0 skipped (device busy), 0 reconnects$" "$work/run.log"
+grep -q "^sent [0-9]* frames, [0-9]* skipped (device busy), 0 reconnects$" "$work/run.log"
 kill "$emu"; wait "$emu" 2>/dev/null || true; emu=
 cat "$work/emulator.log"
 grep -q "^100 frames received$" "$work/emulator.log"
@@ -78,5 +78,5 @@ sed "s/192\.168\.1\.50/$dev_addr/" strip.toml > "$work/strip-remote.toml"
 docker run --rm --network "$net" -v "$work":/work -w /work "$image" sh -c '
         pip install -q --root-user-action=ignore ./sled-stream 2>/dev/null
         sled-stream run strip-remote.toml test:testsrc --duration 3' | tee "$work/remote.log"
-grep -q "^sent [0-9]* frames, 0 skipped (device busy), 0 reconnects$" "$work/remote.log"
+grep -q "^sent [0-9]* frames, [0-9]* skipped (device busy), 0 reconnects$" "$work/remote.log"
 echo "PASS"

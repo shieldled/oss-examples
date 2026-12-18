@@ -1,0 +1,38 @@
+# Copyright (c) 2025-2026 BlackShield LDA
+# SPDX-License-Identifier: Apache-2.0
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'   # weekly: the examples install the libraries' latest releases
+  workflow_dispatch:
+
+# Read-only token: nothing here pushes, comments or publishes.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.example }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [first-stream, python-client, c-client, go-client, device, without-hardware]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.example == 'go-client'
+        with:
+          go-version-file: go-client/go.mod
+      - name: Install build tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q build-essential cmake pkg-config xxd ffmpeg
+      - name: Run ${{ matrix.example }}/test.sh
+        run: ./${{ matrix.example }}/test.sh
